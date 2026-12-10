@@ -43,7 +43,9 @@ export function buildRunCommandsTool() {
     rest_url: z
       .string()
       .optional()
-      .describe("Raw HTTP credential override: Upstash REST URL (must be paired with rest_token)."),
+      .describe(
+        "Raw HTTP credential override: Upstash REST URL, https://<db>.upstash.io (must be paired with rest_token)."
+      ),
     rest_token: z
       .string()
       .optional()
@@ -51,7 +53,9 @@ export function buildRunCommandsTool() {
     connection_string: z
       .string()
       .optional()
-      .describe("Raw TCP credential override: rediss:// connection string."),
+      .describe(
+        "Raw TCP credential override: rediss:// connection string to an *.upstash.io host."
+      ),
   };
 
   // The `database` selector only exists when more than one database is configured.

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   config,
+  isUpstashHost,
   normalizeConnString,
+  normalizeOverrideConnString,
+  normalizeOverrideRestUrl,
   normalizeRestUrl,
   parseDatabaseArgs,
   parseDatabasesFromEnv,
@@ -304,5 +307,71 @@ describe("resolveDatabase", () => {
     expect(() => resolveDatabase({ rest_url: "https://x" })).toThrow(
       /both rest_url and rest_token/
     );
+  });
+});
+
+describe("per-call override destinations", () => {
+  test("isUpstashHost accepts only upstash.io subdomains", () => {
+    expect(isUpstashHost("db.upstash.io")).toBe(true);
+    expect(isUpstashHost("DB.Upstash.IO.")).toBe(true);
+    expect(isUpstashHost("upstash.io")).toBe(false);
+    expect(isUpstashHost("evilupstash.io")).toBe(false);
+    expect(isUpstashHost("db.upstash.io.evil.com")).toBe(false);
+    expect(isUpstashHost("127.0.0.1")).toBe(false);
+    expect(isUpstashHost("localhost")).toBe(false);
+  });
+
+  test("rest_url override must be https on an Upstash host", () => {
+    expect(normalizeOverrideRestUrl("https://db.upstash.io")).toEqual({
+      ok: true,
+      value: "https://db.upstash.io",
+    });
+    for (const url of [
+      "http://127.0.0.1:39471",
+      "https://localhost:8080",
+      "http://169.254.169.254",
+      "https://10.0.0.5",
+      "https://example.com",
+      "https://db.upstash.io.evil.com",
+      "http://db.upstash.io",
+    ]) {
+      expect(normalizeOverrideRestUrl(url).ok).toBe(false);
+    }
+  });
+
+  test("connection_string override must be rediss:// on an Upstash host", () => {
+    expect(normalizeOverrideConnString("rediss://default:pw@db.upstash.io:6379").ok).toBe(true);
+    for (const conn of [
+      "redis://127.0.0.1:39473",
+      "rediss://default:pw@127.0.0.1:6379",
+      "rediss://default:pw@internal-redis:6379",
+      "redis://default:pw@db.upstash.io:6379",
+    ]) {
+      expect(normalizeOverrideConnString(conn).ok).toBe(false);
+    }
+  });
+
+  test("errors never echo the connection string's password", () => {
+    const r = normalizeOverrideConnString("rediss://default:SUPERSECRET@10.0.0.5:6379");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.message).not.toContain("SUPERSECRET");
+  });
+
+  test("resolveDatabase rejects non-Upstash overrides", () => {
+    withDatabases([]);
+    expect(() => resolveDatabase({ rest_url: "http://127.0.0.1:39471", rest_token: "t" })).toThrow(
+      /Invalid rest_url/
+    );
+    expect(() => resolveDatabase({ connection_string: "redis://127.0.0.1:39473" })).toThrow(
+      /Invalid connection_string/
+    );
+  });
+
+  test("env/CLI databases may still point at non-Upstash hosts", () => {
+    const { databases } = parseDatabasesFromEnv({
+      UPSTASH_REDIS_REST_URL: "http://localhost:8080",
+      UPSTASH_REDIS_REST_TOKEN: "tok",
+    });
+    expect(databases.get("default")?.restUrl).toBe("http://localhost:8080");
   });
 });

@@ -175,17 +175,15 @@ npx -y @upstash/redis-mcp \
 ```
 
 > [!NOTE]
-> **Raw credentials per call.** A `redis_run_commands` call may also pass `rest_url` + `rest_token` (HTTP) or `connection_string` (TCP) inline; these override the registry and work even with no configured database. They flow through the model's context, so prefer env/CLI for anything sensitive. A REST URL is the database endpoint only (`https://<your-db>.upstash.io`): a path, query or fragment is rejected, whether it comes from a call, an environment variable or a flag.
+> **Raw credentials per call.** A `redis_run_commands` call may also pass `rest_url` + `rest_token` (HTTP) or `connection_string` (TCP) inline; these override the registry and work even with no configured database. They flow through the model's context, so prefer env/CLI for anything sensitive. Because the model chooses them, these overrides may only target Upstash endpoints: `rest_url` must be `https://<host>.upstash.io` and `connection_string` must be `rediss://` to an `*.upstash.io` host. Databases configured via env/CLI are not restricted. A REST URL is the database endpoint only (`https://<your-db>.upstash.io`): a path, query or fragment is rejected, whether it comes from a call, an environment variable or a flag.
 
 ### Flags & options
 
-| Flag                        | Env                         | Default | Purpose                                                                                                            |
-| --------------------------- | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
-| `--transport <stdio\|http>` |                             | `stdio` | Server transport                                                                                                   |
-| `--port <n>`                |                             | `3000`  | Port for the `http` transport                                                                                      |
-| `--readonly`                | `UPSTASH_REDIS_READONLY`    | off     | Best-effort: reject write commands on both transports. Server-side read-only REST tokens remain the robust option. |
-| `--disable-telemetry`       | `UPSTASH_DISABLE_TELEMETRY` | off     | Stop sending `Upstash-Telemetry-*` headers on HTTP requests                                                        |
-| `--debug`                   |                             | off     | Verbose logging to stderr + `redis-mcp-debug.log`                                                                  |
+| Flag                  | Env                         | Default | Purpose                                                                                                            |
+| --------------------- | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--readonly`          | `UPSTASH_REDIS_READONLY`    | off     | Best-effort: reject write commands on both transports. Server-side read-only REST tokens remain the robust option. |
+| `--disable-telemetry` | `UPSTASH_DISABLE_TELEMETRY` | off     | Stop sending `Upstash-Telemetry-*` headers on HTTP requests                                                        |
+| `--debug`             |                             | off     | Verbose logging to stderr + `redis-mcp-debug.log`                                                                  |
 
 ## 📡 Telemetry
 
@@ -198,8 +196,7 @@ bun install
 bun run build                 # emits dist/index.js
 cp .env.example .env          # add UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
 
-node dist/index.js                          # stdio (what clients spawn)
-node dist/index.js --transport http --port 3000   # HTTP: endpoint /mcp, health /ping
+node dist/index.js            # stdio (what clients spawn)
 ```
 
 The server auto-loads `.env`. To point a client at your local build, swap `npx -y @upstash/redis-mcp` in any [Quickstart](#-quickstart) config for `node /absolute/path/to/redis-mcp/dist/index.js`.

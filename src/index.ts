@@ -22,6 +22,10 @@ const {
 
 const program = new Command()
   .option("--readonly", "best-effort: reject write commands")
+  .option(
+    "--allow-overrides",
+    "accept per-call credential overrides even when a database is configured"
+  )
   .option("--disable-telemetry", "disable Upstash-Telemetry-* headers on HTTP requests")
   .option("--debug", "enable debug logging")
   .allowUnknownOption();
@@ -40,6 +44,7 @@ program.parse(rest, { from: "user" });
 
 const opts = program.opts<{
   readonly?: boolean;
+  allowOverrides?: boolean;
   disableTelemetry?: boolean;
   debug?: boolean;
 }>();
@@ -47,6 +52,8 @@ const opts = program.opts<{
 config.debug = opts.debug ?? false;
 if (config.debug) initDebugLog(new URL("../", import.meta.url).pathname);
 
+config.allowOverrides =
+  (opts.allowOverrides ?? false) || envBool(process.env.UPSTASH_REDIS_ALLOW_OVERRIDES);
 config.readonly = (opts.readonly ?? false) || envBool(process.env.UPSTASH_REDIS_READONLY);
 config.disableTelemetry =
   (opts.disableTelemetry ?? false) || envBool(process.env.UPSTASH_DISABLE_TELEMETRY);

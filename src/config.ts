@@ -32,6 +32,12 @@ export interface Config {
   /** Stop sending Upstash-Telemetry-* headers on HTTP requests. */
   disableTelemetry: boolean;
   debug: boolean;
+  /**
+   * Accept the per-call rest_url / rest_token / connection_string overrides even
+   * when a database is configured. Without it they are only accepted when no
+   * database is configured (see overridesEnabled).
+   */
+  allowOverrides: boolean;
 }
 
 export const config: Config = {
@@ -40,6 +46,7 @@ export const config: Config = {
   readonly: false,
   disableTelemetry: false,
   debug: false,
+  allowOverrides: false,
 };
 
 const DEFAULT_NAME = "default";
@@ -365,6 +372,16 @@ export function parseDatabaseArgs(argv: string[]): {
   return { databases, issues, rest };
 }
 
+/**
+ * Whether redis_run_commands accepts per-call credential overrides. They let the
+ * model choose the destination, so a prompt-injected agent could copy data from
+ * the user's database into one it controls. They exist for the no-config case,
+ * so they are off once a database is configured, unless explicitly allowed.
+ */
+export function overridesEnabled(): boolean {
+  return config.allowOverrides || config.databases.size === 0;
+}
+
 export function databaseNames(): string[] {
   return [...config.databases.keys()];
 }
@@ -381,6 +398,13 @@ function issuesSuffix(): string {
  * raw HTTP creds -> raw TCP creds -> named `database` -> sole default DB.
  */
 export function resolveDatabase(input: CredentialInput): DatabaseConfig {
+  if ((input.rest_url || input.rest_token || input.connection_string) && !overridesEnabled()) {
+    throw new Error(
+      "Per-call credential overrides (rest_url, rest_token, connection_string) are disabled " +
+        "because a database is configured. Use the configured database, or start the server " +
+        "with --allow-overrides / UPSTASH_REDIS_ALLOW_OVERRIDES=1."
+    );
+  }
   if (input.rest_url || input.rest_token) {
     if (!input.rest_url || !input.rest_token) {
       throw new Error("Provide both rest_url and rest_token for raw HTTP credentials.");

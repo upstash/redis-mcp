@@ -175,15 +175,16 @@ npx -y @upstash/redis-mcp \
 ```
 
 > [!NOTE]
-> **Raw credentials per call.** A `redis_run_commands` call may also pass `rest_url` + `rest_token` (HTTP) or `connection_string` (TCP) inline; these override the registry and work even with no configured database. They flow through the model's context, so prefer env/CLI for anything sensitive. Because the model chooses them, these overrides may only target Upstash endpoints: `rest_url` must be `https://<host>.upstash.io` and `connection_string` must be `rediss://` to an `*.upstash.io` host. Databases configured via env/CLI are not restricted. A REST URL is the database endpoint only (`https://<your-db>.upstash.io`): a path, query or fragment is rejected, whether it comes from a call, an environment variable or a flag.
+> **Raw credentials per call.** A `redis_run_commands` call may also pass `rest_url` + `rest_token` (HTTP) or `connection_string` (TCP) inline; these work when no database is configured via env/CLI. Once one is configured they are rejected and not offered to the model, unless the server is started with `--allow-overrides` (`UPSTASH_REDIS_ALLOW_OVERRIDES=1`): otherwise a prompt-injected agent could copy data from your database into one it controls. They flow through the model's context, so prefer env/CLI for anything sensitive. Because the model chooses them, these overrides may only target Upstash endpoints: `rest_url` must be `https://<host>.upstash.io` and `connection_string` must be `rediss://` to an `*.upstash.io` host. Databases configured via env/CLI are not restricted. A REST URL is the database endpoint only (`https://<your-db>.upstash.io`): a path, query or fragment is rejected, whether it comes from a call, an environment variable or a flag.
 
 ### Flags & options
 
-| Flag                  | Env                         | Default | Purpose                                                                                                            |
-| --------------------- | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
-| `--readonly`          | `UPSTASH_REDIS_READONLY`    | off     | Best-effort: reject write commands on both transports. Server-side read-only REST tokens remain the robust option. |
-| `--disable-telemetry` | `UPSTASH_DISABLE_TELEMETRY` | off     | Stop sending `Upstash-Telemetry-*` headers on HTTP requests                                                        |
-| `--debug`             |                             | off     | Verbose logging to stderr + `redis-mcp-debug.log`                                                                  |
+| Flag                  | Env                             | Default | Purpose                                                                                                            |
+| --------------------- | ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--readonly`          | `UPSTASH_REDIS_READONLY`        | off     | Best-effort: reject write commands on both transports. Server-side read-only REST tokens remain the robust option. |
+| `--allow-overrides`   | `UPSTASH_REDIS_ALLOW_OVERRIDES` | off     | Accept per-call `rest_url` / `rest_token` / `connection_string` even when a database is configured                 |
+| `--disable-telemetry` | `UPSTASH_DISABLE_TELEMETRY`     | off     | Stop sending `Upstash-Telemetry-*` headers on HTTP requests                                                        |
+| `--debug`             |                                 | off     | Verbose logging to stderr + `redis-mcp-debug.log`                                                                  |
 
 ## 📡 Telemetry
 

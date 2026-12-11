@@ -1,6 +1,12 @@
-import { z, type ZodSchema } from "zod";
+import { z, type ZodRawShape, type ZodSchema } from "zod";
 import { json, tool } from "./helpers";
-import { type CredentialInput, config, databaseNames, resolveDatabase } from "../config";
+import {
+  type CredentialInput,
+  config,
+  databaseNames,
+  overridesEnabled,
+  resolveDatabase,
+} from "../config";
 import { execute } from "../redis/execute";
 import { log } from "../log";
 
@@ -40,34 +46,43 @@ export function buildRunCommandsTool() {
         "Run all commands in one MULTI/EXEC transaction (queued, executed together, no interleaving). " +
           "Like standard Redis, a runtime error in one command does NOT roll back the others. Default false (pipeline)."
       ),
-    rest_url: z
-      .string()
-      .optional()
-      .describe(
-        "Raw HTTP credential override: Upstash REST URL, https://<db>.upstash.io (must be paired with rest_token)."
-      ),
-    rest_token: z
-      .string()
-      .optional()
-      .describe("Raw HTTP credential override: Upstash REST token (must be paired with rest_url)."),
-    connection_string: z
-      .string()
-      .optional()
-      .describe(
-        "Raw TCP credential override: rediss:// connection string to an *.upstash.io host."
-      ),
   };
+
+  // Only offer the overrides to the model when they would be accepted.
+  const overrides: ZodRawShape = overridesEnabled()
+    ? {
+        rest_url: z
+          .string()
+          .optional()
+          .describe(
+            "Raw HTTP credential override: Upstash REST URL, https://<db>.upstash.io (must be paired with rest_token)."
+          ),
+        rest_token: z
+          .string()
+          .optional()
+          .describe(
+            "Raw HTTP credential override: Upstash REST token (must be paired with rest_url)."
+          ),
+        connection_string: z
+          .string()
+          .optional()
+          .describe(
+            "Raw TCP credential override: rediss:// connection string to an *.upstash.io host."
+          ),
+      }
+    : {};
 
   // The `database` selector only exists when more than one database is configured.
   const inputSchema: ZodSchema = multipleDatabases
     ? z.object({
         ...base,
+        ...overrides,
         database: z
           .enum(names as [string, ...string[]])
           .optional()
           .describe(`Which configured database to target. One of: ${names.join(", ")}.`),
       })
-    : z.object(base);
+    : z.object({ ...base, ...overrides });
 
   return tool({
     description: description(names),

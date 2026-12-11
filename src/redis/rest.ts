@@ -15,19 +15,27 @@ const MAX_RETRIES = 2;
 // Transient network failures ("fetch failed" / ECONN* / ENOTFOUND) are also
 // TypeErrors but must still retry, so we match only the permanent wordings.
 const NON_RETRYABLE = /parse url|invalid url|url is invalid|protocol must be|unknown scheme/i;
+// A blocked redirect (see fetchWithRetry) is permanent too. Node: TypeError
+// "fetch failed" (cause: "unexpected redirect"); Bun: Error with code
+// "UnexpectedRedirect", not a TypeError.
+const REDIRECT = /unexpected ?redirect/i;
 
 export function isNonRetryable(error: unknown): boolean {
-  if (!(error instanceof TypeError)) return false;
+  if (!(error instanceof Error)) return false;
   const cause = error.cause;
   const causeText = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
-  return NON_RETRYABLE.test(`${error.message} ${causeText}`);
+  const code = (error as { code?: unknown }).code;
+  const text = `${error.message} ${causeText} ${typeof code === "string" ? code : ""}`;
+  if (REDIRECT.test(text)) return true;
+  return error instanceof TypeError && NON_RETRYABLE.test(text);
 }
 
 async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const res = await fetch(url, init);
+      // Never follow redirects: the destination was checked, a redirect target was not.
+      const res = await fetch(url, { ...init, redirect: "error" });
       // Retry on transient server errors only.
       if (res.status >= 500 && attempt < MAX_RETRIES) {
         await delay(attempt);

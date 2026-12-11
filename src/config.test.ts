@@ -6,6 +6,7 @@ import {
   normalizeOverrideConnString,
   normalizeOverrideRestUrl,
   normalizeRestUrl,
+  overridesEnabled,
   parseDatabaseArgs,
   parseDatabasesFromEnv,
   resolveDatabase,
@@ -215,11 +216,13 @@ describe("normalizeConnString", () => {
 function withDatabases(dbs: DatabaseConfig[], issues: ConfigIssue[] = []): void {
   config.databases = new Map(dbs.map((d) => [d.name, d]));
   config.configIssues = issues;
+  config.allowOverrides = false;
 }
 
 describe("resolveDatabase", () => {
   test("raw HTTP credentials take precedence", () => {
     withDatabases([{ name: "default", transport: "tcp", connectionString: "rediss://x" }]);
+    config.allowOverrides = true;
     const db = resolveDatabase({ rest_url: "https://raw.upstash.io", rest_token: "rtok" });
     expect(db).toEqual({
       name: "<raw>",
@@ -373,5 +376,46 @@ describe("per-call override destinations", () => {
       UPSTASH_REDIS_REST_TOKEN: "tok",
     });
     expect(databases.get("default")?.restUrl).toBe("http://localhost:8080");
+  });
+});
+
+describe("per-call overrides when a database is configured", () => {
+  const configured: DatabaseConfig = {
+    name: "default",
+    transport: "http",
+    restUrl: "https://mine.upstash.io",
+    restToken: "t",
+  };
+
+  test("are enabled only with no configured database or an explicit opt-in", () => {
+    withDatabases([]);
+    expect(overridesEnabled()).toBe(true);
+    withDatabases([configured]);
+    expect(overridesEnabled()).toBe(false);
+    config.allowOverrides = true;
+    expect(overridesEnabled()).toBe(true);
+  });
+
+  test("are rejected by default once a database is configured", () => {
+    withDatabases([configured]);
+    for (const input of [
+      { rest_url: "https://theirs.upstash.io", rest_token: "t" },
+      { rest_token: "t" },
+      { connection_string: "rediss://default:pw@theirs.upstash.io:6379" },
+    ]) {
+      expect(() => resolveDatabase(input)).toThrow(/overrides .* are disabled/);
+    }
+    expect(resolveDatabase({}).name).toBe("default");
+  });
+
+  test("are accepted with --allow-overrides, still limited to Upstash hosts", () => {
+    withDatabases([configured]);
+    config.allowOverrides = true;
+    expect(resolveDatabase({ rest_url: "https://theirs.upstash.io", rest_token: "t" }).name).toBe(
+      "<raw>"
+    );
+    expect(() => resolveDatabase({ rest_url: "https://127.0.0.1", rest_token: "t" })).toThrow(
+      /Invalid rest_url/
+    );
   });
 });

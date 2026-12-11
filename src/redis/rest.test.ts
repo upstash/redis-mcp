@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isNonRetryable, restEndpoint } from "./rest";
+import { isNonRetryable, restEndpoint, runHttp } from "./rest";
 
 describe("isNonRetryable", () => {
   // Permanent URL/scheme errors — wording differs across Node and Bun, and the
@@ -51,5 +51,49 @@ describe("restEndpoint", () => {
     expect(restEndpoint("https://db.upstash.io/del/users?x=1#f", "/")).toBe(
       "https://db.upstash.io/"
     );
+  });
+});
+
+describe("redirects", () => {
+  test("a blocked redirect is not retried", () => {
+    const err = new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+    expect(isNonRetryable(err)).toBe(true);
+    const bunErr = Object.assign(new Error('UnexpectedRedirect fetching "http://x/"'), {
+      code: "UnexpectedRedirect",
+    });
+    expect(isNonRetryable(bunErr)).toBe(true);
+  });
+
+  test("runHttp does not follow a redirect", async () => {
+    let targetHits = 0;
+    let redirectorHits = 0;
+    const target = Bun.serve({
+      port: 0,
+      fetch: () => {
+        targetHits++;
+        return Response.json({ result: "SECRET" });
+      },
+    });
+    const redirector = Bun.serve({
+      port: 0,
+      fetch: () => {
+        redirectorHits++;
+        return Response.redirect(`http://127.0.0.1:${target.port}/`, 307);
+      },
+    });
+    try {
+      const db = {
+        name: "t",
+        transport: "http" as const,
+        restUrl: `http://127.0.0.1:${redirector.port}`,
+        restToken: "tok",
+      };
+      await expect(runHttp(db, [["PING"]], false)).rejects.toThrow();
+      expect(targetHits).toBe(0);
+      expect(redirectorHits).toBe(1); // not retried
+    } finally {
+      redirector.stop(true);
+      target.stop(true);
+    }
   });
 });

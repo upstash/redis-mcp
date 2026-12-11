@@ -419,3 +419,26 @@ describe("per-call overrides when a database is configured", () => {
     );
   });
 });
+
+describe("override review follow-ups", () => {
+  test("non-default ports are rejected", () => {
+    expect(normalizeOverrideRestUrl("https://db.upstash.io:8080").ok).toBe(false);
+    expect(normalizeOverrideRestUrl("https://db.upstash.io:443").ok).toBe(true);
+    expect(normalizeOverrideConnString("rediss://default:pw@db.upstash.io:22").ok).toBe(false);
+    expect(normalizeOverrideConnString("rediss://default:pw@db.upstash.io:6379").ok).toBe(true);
+    expect(normalizeOverrideConnString("rediss://default:pw@db.upstash.io").ok).toBe(true);
+  });
+
+  test("a trailing dot is rejected", () => {
+    expect(normalizeOverrideRestUrl("https://db.upstash.io.").ok).toBe(false);
+    expect(normalizeOverrideConnString("rediss://default:pw@db.upstash.io.:6379").ok).toBe(false);
+  });
+
+  test("a misconfigured database keeps overrides off", () => {
+    withDatabases([], [{ name: "default", message: "UPSTASH_REDIS_REST_TOKEN is missing" }]);
+    expect(overridesEnabled()).toBe(false);
+    expect(() => resolveDatabase({ rest_url: "https://a.upstash.io", rest_token: "t" })).toThrow(
+      /overrides .* are disabled/
+    );
+  });
+});

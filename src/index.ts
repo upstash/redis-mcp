@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { Command } from "commander";
 import { createServerInstance } from "./server.js";
 import { config, type DatabaseConfig, parseDatabaseArgs, parseDatabasesFromEnv } from "./config";
+import { stripStdioTransport } from "./cli";
 import { initDebugLog } from "./log";
 import { closeAllTcp } from "./redis/tcp";
 import "dotenv/config";
@@ -31,16 +32,18 @@ const program = new Command()
   .allowUnknownOption();
 
 // The HTTP transport was removed: it served the tools to anyone who could reach
-// the port. Fail loudly instead of silently starting on stdio.
-if (rest.some((arg) => /^--(transport|port)(=|$)/.test(arg))) {
+// the port. `--transport stdio` is still accepted, since it was always valid;
+// anything else fails loudly instead of silently starting on stdio.
+const argv = stripStdioTransport(rest);
+if (argv.some((arg) => /^--(transport|port)(=|$)/.test(arg))) {
   console.error(
-    "--transport and --port are no longer supported: this server runs over stdio only. " +
+    "Only stdio is supported: --transport http and --port were removed. " +
       "Configure your MCP client to start it as a stdio server (npx -y @upstash/redis-mcp)."
   );
   process.exit(1);
 }
 
-program.parse(rest, { from: "user" });
+program.parse(argv, { from: "user" });
 
 const opts = program.opts<{
   readonly?: boolean;

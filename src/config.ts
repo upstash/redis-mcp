@@ -154,6 +154,9 @@ export function isUpstashHost(hostname: string): boolean {
   return host.endsWith(".upstash.io");
 }
 
+/** Name of the database a per-call override resolves to. */
+export const RAW_DATABASE_NAME = "<raw>";
+
 const OVERRIDE_HOST_MESSAGE =
   "per-call overrides may only target Upstash Redis endpoints (*.upstash.io). " +
   "Configure other databases via env/CLI instead.";
@@ -166,8 +169,12 @@ export function normalizeOverrideRestUrl(raw: string): Normalized {
   if (parsed.protocol !== "https:") {
     return { ok: false, message: "REST URL must use https:// for per-call overrides." };
   }
-  if (!isUpstashHost(parsed.hostname)) {
+  if (parsed.hostname.endsWith(".") || !isUpstashHost(parsed.hostname)) {
     return { ok: false, message: `REST URL host is not allowed: ${OVERRIDE_HOST_MESSAGE}` };
+  }
+  // URL drops the default port (443), so any port left is non-default.
+  if (parsed.port) {
+    return { ok: false, message: "REST URL must not set a port for per-call overrides." };
   }
   return url;
 }
@@ -189,10 +196,16 @@ export function normalizeOverrideConnString(raw: string): Normalized {
       message: "TCP connection string must use rediss:// (TLS) for per-call overrides.",
     };
   }
-  if (!isUpstashHost(parsed.hostname)) {
+  if (parsed.hostname.endsWith(".") || !isUpstashHost(parsed.hostname)) {
     return {
       ok: false,
       message: `TCP connection string host is not allowed: ${OVERRIDE_HOST_MESSAGE}`,
+    };
+  }
+  if (parsed.port && parsed.port !== "6379") {
+    return {
+      ok: false,
+      message: "TCP connection string must use port 6379 for per-call overrides.",
     };
   }
   return conn;
@@ -379,7 +392,9 @@ export function parseDatabaseArgs(argv: string[]): {
  * so they are off once a database is configured, unless explicitly allowed.
  */
 export function overridesEnabled(): boolean {
-  return config.allowOverrides || config.databases.size === 0;
+  // A misconfigured database (e.g. a URL without its token) still means the
+  // user meant to pin one: don't fall back to accepting overrides.
+  return config.allowOverrides || (config.databases.size === 0 && config.configIssues.length === 0);
 }
 
 export function databaseNames(): string[] {
@@ -412,7 +427,7 @@ export function resolveDatabase(input: CredentialInput): DatabaseConfig {
     const url = normalizeOverrideRestUrl(input.rest_url);
     if (!url.ok) throw new Error(`Invalid rest_url: ${url.message}`);
     return {
-      name: "<raw>",
+      name: RAW_DATABASE_NAME,
       transport: "http",
       restUrl: url.value,
       restToken: input.rest_token,
@@ -421,7 +436,7 @@ export function resolveDatabase(input: CredentialInput): DatabaseConfig {
   if (input.connection_string) {
     const conn = normalizeOverrideConnString(input.connection_string);
     if (!conn.ok) throw new Error(`Invalid connection_string: ${conn.message}`);
-    return { name: "<raw>", transport: "tcp", connectionString: conn.value };
+    return { name: RAW_DATABASE_NAME, transport: "tcp", connectionString: conn.value };
   }
   if (input.database) {
     const db = config.databases.get(input.database.toLowerCase());

@@ -73,7 +73,7 @@ export function buildRunCommandsTool() {
     : {};
 
   // The `database` selector only exists when more than one database is configured.
-  const inputSchema: ZodSchema = multipleDatabases
+  const objectSchema = multipleDatabases
     ? z.object({
         ...base,
         ...overrides,
@@ -83,6 +83,10 @@ export function buildRunCommandsTool() {
           .describe(`Which configured database to target. One of: ${names.join(", ")}.`),
       })
     : z.object({ ...base, ...overrides });
+  // With overrides hidden, keep undeclared fields instead of stripping them, so a
+  // call that still sends rest_url / connection_string reaches resolveDatabase
+  // and is rejected, rather than silently running on the configured database.
+  const inputSchema: ZodSchema = overridesEnabled() ? objectSchema : objectSchema.passthrough();
 
   return tool({
     description: description(names),

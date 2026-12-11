@@ -1,5 +1,5 @@
 import type { DatabaseConfig } from "../config";
-import { config } from "../config";
+import { config, RAW_DATABASE_NAME } from "../config";
 import { telemetryHeaders } from "../telemetry";
 import { log } from "../log";
 import type { CommandResult } from "./types";
@@ -20,22 +20,28 @@ const NON_RETRYABLE = /parse url|invalid url|url is invalid|protocol must be|unk
 // "UnexpectedRedirect", not a TypeError.
 const REDIRECT = /unexpected ?redirect/i;
 
-export function isNonRetryable(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
+function errorText(error: Error): string {
   const cause = error.cause;
   const causeText = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
   const code = (error as { code?: unknown }).code;
-  const text = `${error.message} ${causeText} ${typeof code === "string" ? code : ""}`;
-  if (REDIRECT.test(text)) return true;
-  return error instanceof TypeError && NON_RETRYABLE.test(text);
+  return `${error.message} ${causeText} ${typeof code === "string" ? code : ""}`;
+}
+
+export function isRedirect(error: unknown): boolean {
+  return error instanceof Error && REDIRECT.test(errorText(error));
+}
+
+export function isNonRetryable(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (isRedirect(error)) return true;
+  return error instanceof TypeError && NON_RETRYABLE.test(errorText(error));
 }
 
 async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      // Never follow redirects: the destination was checked, a redirect target was not.
-      const res = await fetch(url, { ...init, redirect: "error" });
+      const res = await fetch(url, init);
       // Retry on transient server errors only.
       if (res.status >= 500 && attempt < MAX_RETRIES) {
         await delay(attempt);
@@ -43,7 +49,14 @@ async function fetchWithRetry(url: string, init: RequestInit): Promise<Response>
       }
       return res;
     } catch (error) {
-      if (isNonRetryable(error)) throw error;
+      if (isNonRetryable(error)) {
+        if (isRedirect(error)) {
+          throw new Error(
+            "The REST endpoint answered with a redirect, which is not followed for per-call overrides. Use the database's final https://<db>.upstash.io URL."
+          );
+        }
+        throw error;
+      }
       lastError = error;
       if (attempt < MAX_RETRIES) {
         await delay(attempt);
@@ -89,6 +102,10 @@ export async function runHttp(
   log(`> REST ${db.name} ${single ? "(single)" : path} x${commands.length}`);
 
   const res = await fetchWithRetry(restEndpoint(db.restUrl ?? "", path), {
+    // A per-call override's host was checked, a redirect target would not be:
+    // never follow one. Databases configured via env/CLI are the user's own
+    // choice and may sit behind a redirecting proxy.
+    redirect: db.name === RAW_DATABASE_NAME ? "error" : "follow",
     method: "POST",
     body: JSON.stringify(body),
     headers: {

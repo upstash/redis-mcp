@@ -32,8 +32,12 @@ export interface Config {
   /** Stop sending Upstash-Telemetry-* headers on HTTP requests. */
   disableTelemetry: boolean;
   debug: boolean;
-  serverTransport: "stdio" | "http";
-  port: number;
+  /**
+   * Accept the per-call rest_url / rest_token / connection_string overrides even
+   * when a database is configured. Without it they are only accepted when no
+   * database is configured (see overridesEnabled).
+   */
+  allowOverrides: boolean;
 }
 
 export const config: Config = {
@@ -42,8 +46,7 @@ export const config: Config = {
   readonly: false,
   disableTelemetry: false,
   debug: false,
-  serverTransport: "stdio",
-  port: 3000,
+  allowOverrides: false,
 };
 
 const DEFAULT_NAME = "default";
@@ -136,6 +139,76 @@ export function normalizeConnString(raw: string): Normalized {
     return { ok: false, message: "TCP connection string must start with redis:// or rediss://." };
   }
   return { ok: true, value };
+}
+
+/**
+ * Upstash Redis endpoints (REST and TCP) are all served under upstash.io. Only
+ * the per-call overrides of the run-commands tool are held to this: their
+ * values come from the model, so without it a tool call could point the server
+ * at any host it can reach (loopback, the local network, cloud metadata) and
+ * read the response back. Databases configured via env/CLI are set by the user
+ * and may point anywhere (e.g. a local REST proxy during development).
+ */
+export function isUpstashHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return host.endsWith(".upstash.io");
+}
+
+/** Name of the database a per-call override resolves to. */
+export const RAW_DATABASE_NAME = "<raw>";
+
+const OVERRIDE_HOST_MESSAGE =
+  "per-call overrides may only target Upstash Redis endpoints (*.upstash.io). " +
+  "Configure other databases via env/CLI instead.";
+
+/** Normalize a per-call rest_url override: https and an Upstash host only. */
+export function normalizeOverrideRestUrl(raw: string): Normalized {
+  const url = normalizeRestUrl(raw);
+  if (!url.ok) return url;
+  const parsed = new URL(url.value);
+  if (parsed.protocol !== "https:") {
+    return { ok: false, message: "REST URL must use https:// for per-call overrides." };
+  }
+  if (parsed.hostname.endsWith(".") || !isUpstashHost(parsed.hostname)) {
+    return { ok: false, message: `REST URL host is not allowed: ${OVERRIDE_HOST_MESSAGE}` };
+  }
+  // URL drops the default port (443), so any port left is non-default.
+  if (parsed.port) {
+    return { ok: false, message: "REST URL must not set a port for per-call overrides." };
+  }
+  return url;
+}
+
+/** Normalize a per-call connection_string override: rediss:// and an Upstash host only. */
+export function normalizeOverrideConnString(raw: string): Normalized {
+  const conn = normalizeConnString(raw);
+  if (!conn.ok) return conn;
+  let parsed: URL;
+  try {
+    parsed = new URL(conn.value);
+  } catch {
+    // Never echo the input: it carries the password.
+    return { ok: false, message: "TCP connection string is not a valid URL." };
+  }
+  if (parsed.protocol !== "rediss:") {
+    return {
+      ok: false,
+      message: "TCP connection string must use rediss:// (TLS) for per-call overrides.",
+    };
+  }
+  if (parsed.hostname.endsWith(".") || !isUpstashHost(parsed.hostname)) {
+    return {
+      ok: false,
+      message: `TCP connection string host is not allowed: ${OVERRIDE_HOST_MESSAGE}`,
+    };
+  }
+  if (parsed.port && parsed.port !== "6379") {
+    return {
+      ok: false,
+      message: "TCP connection string must use port 6379 for per-call overrides.",
+    };
+  }
+  return conn;
 }
 
 type FinalizeResult = { ok: true; db: DatabaseConfig } | { ok: false; message: string };
@@ -312,6 +385,18 @@ export function parseDatabaseArgs(argv: string[]): {
   return { databases, issues, rest };
 }
 
+/**
+ * Whether redis_run_commands accepts per-call credential overrides. They let the
+ * model choose the destination, so a prompt-injected agent could copy data from
+ * the user's database into one it controls. They exist for the no-config case,
+ * so they are off once a database is configured, unless explicitly allowed.
+ */
+export function overridesEnabled(): boolean {
+  // A misconfigured database (e.g. a URL without its token) still means the
+  // user meant to pin one: don't fall back to accepting overrides.
+  return config.allowOverrides || (config.databases.size === 0 && config.configIssues.length === 0);
+}
+
 export function databaseNames(): string[] {
   return [...config.databases.keys()];
 }
@@ -328,23 +413,30 @@ function issuesSuffix(): string {
  * raw HTTP creds -> raw TCP creds -> named `database` -> sole default DB.
  */
 export function resolveDatabase(input: CredentialInput): DatabaseConfig {
+  if ((input.rest_url || input.rest_token || input.connection_string) && !overridesEnabled()) {
+    throw new Error(
+      "Per-call credential overrides (rest_url, rest_token, connection_string) are disabled " +
+        "because a database is configured. Use the configured database, or start the server " +
+        "with --allow-overrides / UPSTASH_REDIS_ALLOW_OVERRIDES=1."
+    );
+  }
   if (input.rest_url || input.rest_token) {
     if (!input.rest_url || !input.rest_token) {
       throw new Error("Provide both rest_url and rest_token for raw HTTP credentials.");
     }
-    const url = normalizeRestUrl(input.rest_url);
+    const url = normalizeOverrideRestUrl(input.rest_url);
     if (!url.ok) throw new Error(`Invalid rest_url: ${url.message}`);
     return {
-      name: "<raw>",
+      name: RAW_DATABASE_NAME,
       transport: "http",
       restUrl: url.value,
       restToken: input.rest_token,
     };
   }
   if (input.connection_string) {
-    const conn = normalizeConnString(input.connection_string);
+    const conn = normalizeOverrideConnString(input.connection_string);
     if (!conn.ok) throw new Error(`Invalid connection_string: ${conn.message}`);
-    return { name: "<raw>", transport: "tcp", connectionString: conn.value };
+    return { name: RAW_DATABASE_NAME, transport: "tcp", connectionString: conn.value };
   }
   if (input.database) {
     const db = config.databases.get(input.database.toLowerCase());

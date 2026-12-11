@@ -24,7 +24,10 @@ export function createServerInstance() {
       toolName,
       {
         description: tool.description,
-        inputSchema: ((tool.inputSchema ?? z.object({})) as any).shape,
+        // Pass the whole schema, not its shape: a shape is rebuilt into a plain
+        // object schema, which would drop run-commands' passthrough of undeclared
+        // override fields (see buildRunCommandsTool).
+        inputSchema: (tool.inputSchema ?? z.object({})) as any,
       },
       // @ts-expect-error - the SDK's generic handler typing is too strict here
       async (args) => {

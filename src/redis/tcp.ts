@@ -10,25 +10,40 @@ type Client = any;
 
 // One persistent, lazily-connected client per connection string, reused across
 // tool calls for the lifetime of the process.
-const pool = new Map<string, Client>();
+// The pool holds the connect promise, so concurrent first calls share one client.
+const pool = new Map<string, Promise<Client>>();
 
 async function getClient(db: DatabaseConfig): Promise<Client> {
   const key = db.connectionString ?? "";
   const existing = pool.get(key);
   if (existing) return existing;
 
+  let connected = false;
   // `rediss://` in the connection string enables TLS automatically.
   const client = createClient({
     url: db.connectionString,
     socket: {
-      reconnectStrategy: (retries) => Math.min(retries * 100, 3000),
+      // Retry dropped connections, but give up on a host that never answered
+      // (a typo, a deleted database) instead of retrying forever.
+      reconnectStrategy: (retries, cause) =>
+        connected || retries < 3 ? Math.min(retries * 100, 3000) : cause,
     },
   });
   // Prevent unhandled 'error' events from crashing the process between calls.
   client.on("error", (err: unknown) => log("redis tcp error:", errorMessage(err)));
-  await client.connect();
-  pool.set(key, client);
-  return client;
+  const ready = client.connect().then(
+    () => {
+      connected = true;
+      return client;
+    },
+    (error: unknown) => {
+      pool.delete(key);
+      client.destroy();
+      throw error;
+    }
+  );
+  pool.set(key, ready);
+  return ready;
 }
 
 /**
@@ -69,6 +84,8 @@ export async function runTcp(
 
 /** Close all pooled TCP connections (called on shutdown). */
 export async function closeAllTcp(): Promise<void> {
-  await Promise.allSettled([...pool.values()].map((client) => client.quit()));
+  await Promise.allSettled(
+    [...pool.values()].map((ready) => ready.then((client) => client.quit()))
+  );
   pool.clear();
 }

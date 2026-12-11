@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Command } from "commander";
-// eslint-disable-next-line unicorn/prefer-node-protocol
-import { createServer, type IncomingMessage } from "http";
 import { createServerInstance } from "./server.js";
 import { config, type DatabaseConfig, parseDatabaseArgs, parseDatabasesFromEnv } from "./config";
+import { stripStdioTransport } from "./cli";
 import { initDebugLog } from "./log";
 import { closeAllTcp } from "./redis/tcp";
 import "dotenv/config";
@@ -24,36 +22,41 @@ const {
 } = parseDatabaseArgs(process.argv.slice(2));
 
 const program = new Command()
-  .option("--transport <stdio|http>", "server transport", "stdio")
-  .option("--port <number>", "port for HTTP transport", "3000")
   .option("--readonly", "best-effort: reject write commands")
+  .option(
+    "--allow-overrides",
+    "accept per-call credential overrides even when a database is configured"
+  )
   .option("--disable-telemetry", "disable Upstash-Telemetry-* headers on HTTP requests")
   .option("--debug", "enable debug logging")
   .allowUnknownOption();
 
-program.parse(rest, { from: "user" });
+// The HTTP transport was removed: it served the tools to anyone who could reach
+// the port. `--transport stdio` is still accepted, since it was always valid;
+// anything else fails loudly instead of silently starting on stdio.
+const argv = stripStdioTransport(rest);
+if (argv.some((arg) => /^--(transport|port)(=|$)/.test(arg))) {
+  console.error(
+    "Only stdio is supported: --transport http and --port were removed. " +
+      "Configure your MCP client to start it as a stdio server (npx -y @upstash/redis-mcp)."
+  );
+  process.exit(1);
+}
+
+program.parse(argv, { from: "user" });
 
 const opts = program.opts<{
-  transport: string;
-  port: string;
   readonly?: boolean;
+  allowOverrides?: boolean;
   disableTelemetry?: boolean;
   debug?: boolean;
 }>();
 
-const allowedTransports = ["stdio", "http"];
-if (!allowedTransports.includes(opts.transport)) {
-  console.error(`Invalid --transport value: '${opts.transport}'. Must be one of: stdio, http.`);
-  process.exit(1);
-}
-
-config.serverTransport = opts.transport as "stdio" | "http";
 config.debug = opts.debug ?? false;
 if (config.debug) initDebugLog(new URL("../", import.meta.url).pathname);
 
-const parsedPort = Number.parseInt(opts.port, 10);
-config.port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
-
+config.allowOverrides =
+  (opts.allowOverrides ?? false) || envBool(process.env.UPSTASH_REDIS_ALLOW_OVERRIDES);
 config.readonly = (opts.readonly ?? false) || envBool(process.env.UPSTASH_REDIS_READONLY);
 config.disableTelemetry =
   (opts.disableTelemetry ?? false) || envBool(process.env.UPSTASH_DISABLE_TELEMETRY);
@@ -94,76 +97,10 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 async function main() {
-  if (config.serverTransport === "http") {
-    const initialPort = config.port;
-    let actualPort = initialPort;
-
-    const httpServer = createServer(async (req: IncomingMessage, res: any) => {
-      const pathname = new (globalThis as any).URL(req.url || "", `http://${req.headers.host}`)
-        .pathname;
-
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS,DELETE");
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "Content-Type, MCP-Session-Id, MCP-Protocol-Version, Authorization"
-      );
-      res.setHeader("Access-Control-Expose-Headers", "MCP-Session-Id");
-
-      if (req.method === "OPTIONS") {
-        res.writeHead(200);
-        res.end();
-        return;
-      }
-
-      try {
-        if (pathname === "/mcp") {
-          const requestServer = createServerInstance();
-          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-          await requestServer.connect(transport);
-          await transport.handleRequest(req, res);
-        } else if (pathname === "/ping") {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ status: "ok", message: "pong" }));
-        } else {
-          res.writeHead(404, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Not found", status: 404 }));
-        }
-      } catch (error) {
-        console.error("Error handling request:", error);
-        if (!res.headersSent) {
-          res.writeHead(500);
-          res.end("Internal Server Error");
-        }
-      }
-    });
-
-    const startServer = (port: number, maxAttempts = 10) => {
-      httpServer.once("error", (err: NodeJS.ErrnoException) => {
-        if (err.code === "EADDRINUSE" && port < initialPort + maxAttempts) {
-          console.warn(`Port ${port} is in use, trying port ${port + 1}...`);
-          startServer(port + 1, maxAttempts);
-        } else {
-          console.error(`Failed to start server: ${err.message}`);
-          process.exit(1);
-        }
-      });
-
-      httpServer.listen(port, () => {
-        actualPort = port;
-        console.error(
-          `Upstash Redis MCP Server running on HTTP at http://localhost:${actualPort}/mcp`
-        );
-      });
-    };
-
-    startServer(initialPort);
-  } else {
-    const server = createServerInstance();
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
-    console.error("Upstash Redis MCP Server running on stdio");
-  }
+  const server = createServerInstance();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error("Upstash Redis MCP Server running on stdio");
 }
 
 // eslint-disable-next-line unicorn/prefer-top-level-await

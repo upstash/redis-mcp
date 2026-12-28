@@ -99,8 +99,7 @@ const READ_ONLY_COMMANDS = new Set<string>([
   "GEOSEARCH",
   "GEORADIUS_RO",
   "GEORADIUSBYMEMBER_RO",
-  // hyperloglog / sort (read-only)
-  "PFCOUNT",
+  // sort (read-only)
   "SORT_RO",
   // JSON (read-only)
   "JSON.GET",

@@ -18,6 +18,11 @@ describe("isReadOnlyCommand", () => {
     expect(isReadOnlyCommand(["SORT", "k", "STORE", "dst"])).toBe(false);
     expect(isReadOnlyCommand(["SEARCH.CREATE", "idx"])).toBe(false); // search index write
   });
+
+  test("PFCOUNT is not allowed, it can update the cached count in the key", () => {
+    expect(isReadOnlyCommand(["PFCOUNT", "hll"])).toBe(false);
+    expect(isReadOnlyCommand(["pfcount", "a", "b"])).toBe(false);
+  });
 });
 
 describe("assertReadOnly", () => {
